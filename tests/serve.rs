@@ -650,6 +650,22 @@ async fn an_update_is_previewed_without_running_and_applied_once_approved() {
     assert!(body.contains("**2 row(s) would change.**"), "{body}");
     assert!(body.contains("| app_id | email | score | strm |"), "{body}");
     assert!(body.contains("| 2 | b@y.net | 30 | 1261 |"), "{body}");
+    assert_eq!(
+        pv["table"]["columns"],
+        json!(["app_id", "email", "score", "strm"])
+    );
+    assert_eq!(pv["table"]["rows"].as_array().unwrap().len(), 2, "{r}");
+    assert!(
+        pv["table"]["rows"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["2", "b@y.net", "30", "1261"])),
+        "{r}"
+    );
+    assert_eq!(
+        pv["table"]["set"],
+        json!({ "score": { "expression": "score + 1" } })
+    );
     let token = pv["token"].clone();
     let parsed: Value = serde_json::from_str(token.as_str().unwrap()).unwrap();
     assert_eq!(parsed["count"], 2);
@@ -739,6 +755,7 @@ async fn an_alter_is_not_previewable_and_applies_once_approved() {
         pv["summary"],
         "ALTER TABLE apps ADD COLUMN note TEXT (not previewable)"
     );
+    assert!(pv.get("table").is_none(), "{r}");
     let body = pv["body"].as_str().unwrap();
     assert!(
         body.contains("ALTER TABLE apps ADD COLUMN note TEXT"),

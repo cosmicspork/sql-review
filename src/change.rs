@@ -20,7 +20,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlparser::{
-    ast::{FromTable, Statement, TableFactor, TableWithJoins},
+    ast::{
+        AssignmentTarget, Expr, FromTable, ObjectNamePart, Statement, TableFactor, TableWithJoins,
+        UnaryOperator, Value as SqlValue,
+    },
     keywords::Keyword,
     parser::Parser,
     tokenizer::{Token as SqlToken, Tokenizer},
@@ -788,6 +791,160 @@ pub fn render_markdown(p: &Proposal) -> String {
     s
 }
 
+/// A cell as `tracon/preview`'s `table` carries it: a string, or `null`
+/// for SQL `NULL`.
+fn table_cell(v: &Value) -> Value {
+    match v {
+        Value::Null => Value::Null,
+        Value::String(s) => Value::String(s.clone()),
+        other => Value::String(other.to_string()),
+    }
+}
+
+/// A bound parameter's value as a string, or `null` for `NULL`.
+fn param_text(p: &Param) -> Value {
+    match p {
+        Param::Null => Value::Null,
+        Param::Bool(b) => Value::String(b.to_string()),
+        Param::Int(i) => Value::String(i.to_string()),
+        Param::Float(f) => Value::String(f.to_string()),
+        Param::Text(t) => Value::String(t.clone()),
+    }
+}
+
+/// What a `SET` assigns a column: `{"after": …}` for a literal or a single
+/// bound parameter, `{"expression": "<sql>"}` for anything else.
+fn assigned(e: &Expr, params: &Params) -> Value {
+    let literal = |v: &SqlValue| -> Option<Value> {
+        Some(match v {
+            SqlValue::Number(n, _) => Value::String(n.to_string()),
+            SqlValue::SingleQuotedString(t) | SqlValue::NationalStringLiteral(t) => {
+                Value::String(t.clone())
+            }
+            SqlValue::Boolean(b) => Value::String(b.to_string()),
+            SqlValue::Null => Value::Null,
+            SqlValue::Placeholder(name) => {
+                param_text(params.get(name.strip_prefix(':').unwrap_or(name))?)
+            }
+            _ => return None,
+        })
+    };
+    let after = match e {
+        Expr::Value(v) => literal(&v.value),
+        Expr::UnaryOp {
+            op: op @ (UnaryOperator::Minus | UnaryOperator::Plus),
+            expr,
+        } => match expr.as_ref() {
+            Expr::Value(v) if matches!(v.value, SqlValue::Number(..)) => {
+                literal(&v.value).map(|n| {
+                    let sign = if matches!(op, UnaryOperator::Minus) {
+                        "-"
+                    } else {
+                        ""
+                    };
+                    Value::String(format!("{sign}{}", n.as_str().unwrap_or_default()))
+                })
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    match after {
+        Some(after) => serde_json::json!({ "after": after }),
+        None => serde_json::json!({ "expression": e.to_string() }),
+    }
+}
+
+/// The column of `columns` a `SET` target names, by index: a quoted name
+/// exactly, an unquoted one ignoring case. `Err` when more than one could
+/// be meant; `Ok(None)` when none matches.
+fn column_of(columns: &[String], name: &str, quoted: bool) -> Result<Option<usize>, ()> {
+    if quoted {
+        return Ok(columns.iter().position(|c| c == name));
+    }
+    let mut found = columns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.eq_ignore_ascii_case(name));
+    match (found.next(), found.next()) {
+        (Some((i, _)), None) => Ok(Some(i)),
+        (None, _) => Ok(None),
+        (Some(_), Some(_)) => Err(()),
+    }
+}
+
+/// `tracon/preview`'s `table` for a previewable write: the rows it would
+/// change as they are now (values as strings, `NULL` as `null`), and for an
+/// `UPDATE` each column its `SET` list assigns, with the value after.
+///
+/// `set` is empty for a `DELETE`, and left out when the `SET` list cannot be
+/// read with certainty on the profile's dialect: a tuple target, a target
+/// qualified by something other than the table or its alias, or a name more
+/// than one column could be. `None` when the write is not previewable.
+pub fn preview_table(p: &Proposal) -> Option<Value> {
+    let sample = p.preview.sample.as_ref()?;
+    if p.preview.kind != PreviewKind::Rows {
+        return None;
+    }
+    let mut columns = sample.columns.clone();
+    let mut rows: Vec<Vec<Value>> = sample
+        .rows
+        .iter()
+        .map(|r| r.iter().map(table_cell).collect())
+        .collect();
+    let set = p.kind().ok().and_then(|kind| {
+        let dialect = kind.dialect();
+        let statements = Parser::parse_sql(dialect.get().as_ref(), &p.statement).ok()?;
+        let u = match statements.first()? {
+            Statement::Update(u) => u,
+            Statement::Delete(_) => return Some(Map::new()),
+            _ => return None,
+        };
+        let (table, alias) = single_table(&u.table)?;
+        let table_last = table.rsplit('.').next().unwrap_or(&table).to_string();
+        let params = p.params().ok()?;
+        let mut set = Map::new();
+        for a in &u.assignments {
+            let AssignmentTarget::ColumnName(name) = &a.target else {
+                return None;
+            };
+            let parts: Vec<_> = name
+                .0
+                .iter()
+                .map(ObjectNamePart::as_ident)
+                .collect::<Option<Vec<_>>>()?;
+            let (column, qualifiers) = parts.split_last()?;
+            if let Some(q) = qualifiers.last() {
+                let names_target = q.value.eq_ignore_ascii_case(&table_last)
+                    || alias
+                        .as_deref()
+                        .is_some_and(|a| q.value.eq_ignore_ascii_case(a));
+                if !names_target {
+                    return None;
+                }
+            }
+            let quoted = column.quote_style.is_some();
+            let at = match column_of(&columns, &column.value, quoted).ok()? {
+                Some(i) => i,
+                None => {
+                    // Every changed column has a before value: one the rows
+                    // were not read with is added, empty.
+                    columns.push(column.value.clone());
+                    rows.iter_mut().for_each(|r| r.push(Value::Null));
+                    columns.len() - 1
+                }
+            };
+            set.insert(columns[at].clone(), assigned(&a.value, &params));
+        }
+        Some(set)
+    });
+    let mut table = serde_json::json!({ "columns": columns, "rows": rows });
+    if let Some(set) = set {
+        table["set"] = Value::Object(set);
+    }
+    Some(table)
+}
+
 /// How a decided proposal turned out.
 pub fn describe(p: &Proposal, o: &Outcome) -> String {
     let mut s = format!("{}: {}", p.id, o.status.name());
@@ -967,6 +1124,199 @@ mod tests {
         assert!(md.contains("**Not previewable:** DROP is DDL."), "{md}");
         assert_eq!(p.token(), None);
         assert_eq!(p.title(), "DROP TABLE t (not previewable)");
+    }
+
+    /// A previewable proposal of `sql` on `backend`, its rows read as
+    /// `columns` and `rows`.
+    fn rows_proposal(
+        backend: &str,
+        sql: &str,
+        params: &[(&str, Param)],
+        columns: &[&str],
+        rows: Vec<Vec<Value>>,
+    ) -> Proposal {
+        Proposal {
+            sql_review: FORMAT,
+            id: "x".into(),
+            created: "2026-12-01T00:00:00Z".into(),
+            backend: backend.into(),
+            profile: None,
+            target: "db".into(),
+            statement: sql.into(),
+            params: params
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_json()))
+                .collect(),
+            preview: Preview {
+                kind: PreviewKind::Rows,
+                note: None,
+                affected_query: None,
+                row_count: Some(rows.len() as u64),
+                rows_hash: Some("ab".repeat(32)),
+                sample: Some(Sample {
+                    columns: columns.iter().map(|c| c.to_string()).collect(),
+                    rows,
+                }),
+            },
+            outcome: None,
+        }
+    }
+
+    fn invoice() -> Vec<Vec<Value>> {
+        vec![vec![
+            serde_json::json!(90211),
+            serde_json::json!(418),
+            serde_json::json!("draft"),
+            Value::Null,
+            serde_json::json!(12.5),
+        ]]
+    }
+
+    const INVOICE: [&str; 5] = ["id", "vendor_id", "status", "voided_reason", "total"];
+
+    #[test]
+    fn an_update_reports_each_column_it_sets_on_every_dialect() {
+        use serde_json::json;
+        for backend in ["sqlite", "oracle", "mssql"] {
+            let p = rows_proposal(
+                backend,
+                "UPDATE invoices SET status = 'void', voided_reason = :reason, \
+                 total = total * 1.1, vendor_id = NULL WHERE id = :id",
+                &[
+                    ("reason", Param::Text("duplicate import".into())),
+                    ("id", Param::Int(90211)),
+                ],
+                &INVOICE,
+                invoice(),
+            );
+            let t = preview_table(&p).unwrap();
+            assert_eq!(t["columns"], json!(INVOICE), "{backend}");
+            assert_eq!(
+                t["rows"],
+                json!([["90211", "418", "draft", null, "12.5"]]),
+                "{backend}"
+            );
+            assert_eq!(
+                t["set"],
+                json!({
+                    "status": { "after": "void" },
+                    "voided_reason": { "after": "duplicate import" },
+                    "total": { "expression": "total * 1.1" },
+                    "vendor_id": { "after": null },
+                }),
+                "{backend}"
+            );
+        }
+    }
+
+    #[test]
+    fn numbers_null_parameters_and_functions() {
+        use serde_json::json;
+        let p = rows_proposal(
+            "sqlite",
+            "UPDATE invoices SET total = -3, vendor_id = :v, status = upper(status)",
+            &[("v", Param::Null)],
+            &INVOICE,
+            invoice(),
+        );
+        assert_eq!(
+            preview_table(&p).unwrap()["set"],
+            json!({
+                "total": { "after": "-3" },
+                "vendor_id": { "after": null },
+                "status": { "expression": "upper(status)" },
+            })
+        );
+    }
+
+    #[test]
+    fn a_target_is_matched_to_its_column_quoted_exactly_and_unquoted_by_case() {
+        use serde_json::json;
+        // Oracle reads an unquoted name in upper case.
+        let upper: Vec<&str> = vec!["ID", "STATUS"];
+        let row = || vec![vec![json!(1), json!("draft")]];
+        let p = rows_proposal(
+            "oracle",
+            "UPDATE ps.invoices i SET i.status = 'void' WHERE i.id = 1",
+            &[],
+            &upper,
+            row(),
+        );
+        assert_eq!(
+            preview_table(&p).unwrap()["set"],
+            json!({ "STATUS": { "after": "void" } })
+        );
+        for (backend, sql) in [
+            ("sqlite", r#"UPDATE t SET "Status" = 'void'"#),
+            ("oracle", r#"UPDATE t SET "Status" = 'void'"#),
+            ("mssql", "UPDATE t SET [Status] = 'void'"),
+        ] {
+            let p = rows_proposal(backend, sql, &[], &["id", "Status"], row());
+            assert_eq!(
+                preview_table(&p).unwrap()["set"],
+                json!({ "Status": { "after": "void" } }),
+                "{backend}"
+            );
+        }
+        // A quoted name that is no column read is added, empty.
+        let p = rows_proposal(
+            "sqlite",
+            r#"UPDATE t SET "status" = 'void'"#,
+            &[],
+            &["id", "Status"],
+            row(),
+        );
+        let t = preview_table(&p).unwrap();
+        assert_eq!(t["columns"], json!(["id", "Status", "status"]));
+        assert_eq!(t["rows"], json!([["1", "draft", null]]));
+    }
+
+    #[test]
+    fn a_set_list_read_without_certainty_is_left_out() {
+        let row = || {
+            vec![vec![
+                serde_json::json!(1),
+                serde_json::json!("a"),
+                serde_json::json!("b"),
+            ]]
+        };
+        for sql in [
+            // Two columns differ only by case: the unquoted name could be either.
+            "UPDATE t SET status = 'void'",
+            // Qualified by something that is neither the table nor its alias.
+            "UPDATE t SET other.id = 2",
+        ] {
+            let p = rows_proposal("sqlite", sql, &[], &["id", "status", "STATUS"], row());
+            let t = preview_table(&p).unwrap();
+            assert!(t.get("set").is_none(), "{sql}: {t}");
+            assert_eq!(t["rows"].as_array().unwrap().len(), 1, "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_delete_sets_nothing_and_an_insert_has_no_table() {
+        use serde_json::json;
+        for backend in ["sqlite", "oracle", "mssql"] {
+            let p = rows_proposal(
+                backend,
+                "DELETE FROM invoices WHERE id = 1",
+                &[],
+                &INVOICE,
+                invoice(),
+            );
+            let t = preview_table(&p).unwrap();
+            assert_eq!(t["set"], json!({}), "{backend}");
+            assert_eq!(t["rows"][0][0], "90211", "{backend}");
+        }
+        let mut p = rows_proposal(
+            "sqlite",
+            "INSERT INTO invoices VALUES (1)",
+            &[],
+            &INVOICE,
+            invoice(),
+        );
+        p.preview = Preview::not_previewable("an INSERT adds rows");
+        assert_eq!(preview_table(&p), None);
     }
 
     #[test]

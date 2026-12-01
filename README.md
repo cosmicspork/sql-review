@@ -210,8 +210,14 @@ When an approval card for a `write` opens, the node sends `tracon/preview` with 
 { "previewable": true,
   "summary": "UPDATE apps SET score = 0 WHERE strm = '1261' (2 row(s))",
   "body": "<Markdown: the statement in a sql code block, the row count, and the rows as they are now as a table>",
-  "token": "{\"count\":2,\"rows_hash\":\"<sha256 hex>\"}" }
+  "token": "{\"count\":2,\"rows_hash\":\"<sha256 hex>\"}",
+  "table": {
+    "columns": ["app_id", "email", "score", "strm"],
+    "rows": [["1", "a@x.net", "10", "1261"], ["2", "b@y.net", "30", "1261"]],
+    "set": { "score": { "after": "0" } } } }
 ```
+
+`table` is the rows the body's table shows, for a node that draws them itself with each changed column as before → after (Tracon's approval page, cosmicspork/tracon#1262): `columns` and `rows` as read on `sql-read`, up to the same 20 rows, values as strings and SQL `NULL` as `null`. For an `UPDATE`, `set` has one entry per column in its `SET` list, keyed by the column's name as read: `{"after": "<value>"}` (or `null`) when the value is a literal or a single bound parameter, its bound value put in, and `{"expression": "<SQL>"}` for anything else (`score + 1`, a function call). A quoted name matches its column exactly and an unquoted one ignoring case; a set column that is not among those read is added, with `null` cells. When the `SET` list can't be read with certainty on the profile's dialect (a tuple target, a target qualified by something other than the table or its alias, or a name two columns could match), `set` is left out and the rows are still sent. A `DELETE` has an empty `set`. An `INSERT` and anything else not previewable has no `table`. A node that does not know `table` ignores it and shows `body`, and if adding it would take the answer over the node's 256 KiB limit it is left out.
 
 Anything but a single-table `UPDATE` or `DELETE` answers `previewable: false`, `token: null`, and a body with the statement and why it can't be previewed. `query` and `describe` answer `previewable: false` with a one-line body. A preview sends nothing to the database but that read and writes nothing, not even the plugin's log. One that cannot be taken (no `sql-read` lent, a read refused as a write, the read failing) is error `-32003` with the reason; an unknown tool is `-32602`; any other `tracon/…` method is `-32601`.
 
