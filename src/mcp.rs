@@ -417,14 +417,27 @@ impl Handler {
     }
 }
 
-/// A proposal as `tracon/preview` answers it.
+/// The most bytes a `tracon/preview` answer may take: the node refuses a
+/// larger one.
+pub const PREVIEW_LIMIT: usize = 256 * 1024;
+
+/// A proposal as `tracon/preview` answers it, with the rows it changes and
+/// the columns it sets as `table` when it is previewable. `table` is left
+/// out when adding it would take the answer over [`PREVIEW_LIMIT`].
 pub fn preview_of(p: &Proposal) -> Value {
-    json!({
+    let mut answer = json!({
         "previewable": p.preview.kind == change::PreviewKind::Rows,
         "summary": p.title(),
         "body": change::render_markdown(p),
         "token": p.token(),
-    })
+    });
+    if let Some(table) = change::preview_table(p) {
+        answer["table"] = table;
+        if serde_json::to_vec(&answer).map_or(true, |b| b.len() > PREVIEW_LIMIT) {
+            answer.as_object_mut().expect("an object").remove("table");
+        }
+    }
+    answer
 }
 
 /// A write's `sql`, `params` and `profile`.
@@ -889,6 +902,46 @@ impl ServerHandler for Handler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn previewed(sql: &str, cell: &str) -> Proposal {
+        use change::{FORMAT, Preview, PreviewKind, Sample};
+        Proposal {
+            sql_review: FORMAT,
+            id: "x".into(),
+            created: "2026-12-01T00:00:00Z".into(),
+            backend: "sqlite".into(),
+            profile: None,
+            target: "db".into(),
+            statement: sql.into(),
+            params: Map::new(),
+            preview: Preview {
+                kind: PreviewKind::Rows,
+                note: None,
+                affected_query: None,
+                row_count: Some(20),
+                rows_hash: Some("ab".repeat(32)),
+                sample: Some(Sample {
+                    columns: vec!["id".into(), "note".into()],
+                    rows: (0..20).map(|i| vec![json!(i), json!(cell)]).collect(),
+                }),
+            },
+            outcome: None,
+        }
+    }
+
+    #[test]
+    fn a_preview_carries_its_table_unless_it_would_pass_the_limit() {
+        let v = preview_of(&previewed("UPDATE t SET note = 'x'", "short"));
+        assert_eq!(v["table"]["set"], json!({ "note": { "after": "x" } }));
+        assert_eq!(v["table"]["rows"][3], json!(["3", "short"]));
+        // The body shows the rows once and the table once more: alone the
+        // body fits, with both the answer would not.
+        let long = "w".repeat(PREVIEW_LIMIT / 20 * 2 / 3);
+        let v = preview_of(&previewed("UPDATE t SET note = 'x'", &long));
+        assert!(v.get("table").is_none());
+        assert!(v["body"].as_str().unwrap().contains(&long));
+        assert!(serde_json::to_vec(&v).unwrap().len() <= PREVIEW_LIMIT);
+    }
 
     fn ps(names: &[&str]) -> Vec<String> {
         names.iter().map(|s| s.to_string()).collect()
