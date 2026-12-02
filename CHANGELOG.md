@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/cosmicspork/sql-review/compare/v0.4.0...v0.5.0) (2026-12-02)
+
+
+### Features
+
+* report the columns a write sets in its preview ([#19](https://github.com/cosmicspork/sql-review/issues/19)) ([476c2d2](https://github.com/cosmicspork/sql-review/commit/476c2d21e31369a0c3dc3e3999c6121b9393b8cd))
+
 ## [0.4.0](https://github.com/cosmicspork/sql-review/compare/v0.3.0...v0.4.0) (2026-11-22)
 
 
