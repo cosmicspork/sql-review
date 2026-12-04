@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/cosmicspork/sql-review/compare/v0.5.0...v0.6.0) (2026-12-04)
+
+
+### Features
+
+* declare each tool's description and input schema in the manifest ([#21](https://github.com/cosmicspork/sql-review/issues/21)) ([a20c400](https://github.com/cosmicspork/sql-review/commit/a20c4006625428b5213e47858773655a97e71c7c))
+
 ## [0.5.0](https://github.com/cosmicspork/sql-review/compare/v0.4.0...v0.5.0) (2026-12-02)
 
 
