@@ -625,6 +625,14 @@ pub fn write_definitions(profiles: &[String]) -> Vec<Value> {
 }
 
 /// The plugin's `write` tool. The node's approval card is the review.
+/// The tools `serve` lists, as `tracon-plugin.toml` declares them: the node
+/// offers them from the manifest without starting the plugin.
+pub fn plugin_definitions() -> Vec<Value> {
+    let mut defs = definitions(None);
+    defs.push(plugin_write_definition());
+    defs
+}
+
 pub fn plugin_write_definition() -> Value {
     json!({
         "name": WRITE,
@@ -782,7 +790,7 @@ impl ServerHandler for Handler {
     ) -> Result<ListToolsResult, ErrorData> {
         let mut defs = definitions(self.profiles());
         if matches!(self.mode, Mode::Plugin(_)) {
-            defs.push(plugin_write_definition());
+            defs = plugin_definitions();
         } else if self.store().is_some() {
             defs.extend(write_definitions(self.profiles().unwrap_or_default()));
         }

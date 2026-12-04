@@ -28,13 +28,37 @@ pattern = "sql-write-*"
 lend = "approved"
 select = "profile"
 
+# Each [[tool]] declares the description and input_schema `serve` lists
+# (tests/declared_tools.rs holds them to it), so the node offers the tools
+# without starting the plugin and starts it on the first call. Nodes before
+# Tracon 0.69 refuse both keys.
 [[tool]]
 name = "query"
 hint = "read"
+description = "Run a read-only SQL query. Reads only: a statement that writes is refused, as is more than one statement. Bind values with :name placeholders and pass them in params."
+
+[tool.input_schema]
+type = "object"
+required = ["sql"]
+
+[tool.input_schema.properties]
+limit = { description = "Maximum rows; 0 means uncapped. Default: the configured fetch limit.", minimum = 0, type = "integer" }
+params = { description = "Bind values for :name placeholders: strings, integers, booleans or null. Pass decimals as strings.", type = "object" }
+profile = { description = "Which database connection to use: profile P reads with the channel's sql-read-P credential. Leave it out for the default connection, sql-read.", type = "string" }
+sql = { description = "A single read, such as a SELECT or WITH statement.", type = "string" }
 
 [[tool]]
 name = "describe"
 hint = "read"
+description = "List the columns of a table, with types and nullability, from the database's data dictionary."
+
+[tool.input_schema]
+type = "object"
+required = ["table"]
+
+[tool.input_schema.properties]
+profile = { description = "Which database connection to use: profile P reads with the channel's sql-read-P credential. Leave it out for the default connection, sql-read.", type = "string" }
+table = { description = "TABLE or OWNER.TABLE. A bare name searches every schema the account can see, and its rows then name their owner.", type = "string" }
 
 # Previewed on the read-only account without running it; applied on
 # sql-write only once approved, refused as stale if its rows moved.
@@ -42,3 +66,13 @@ hint = "read"
 name = "write"
 hint = "write"
 consequential = true
+description = "Write to the database: one INSERT, UPDATE, DELETE, MERGE, DDL statement or procedure call. It runs only once the operator approves it on a card, on the write account, in one transaction. Nothing is run to preview it: for a single-table UPDATE or DELETE the card shows the rows its WHERE selects now, read on the read-only account, and the write is refused as stale if those rows change before it commits (call again for a fresh card). Anything else shows as the statement alone, not previewable."
+
+[tool.input_schema]
+type = "object"
+required = ["sql"]
+
+[tool.input_schema.properties]
+params = { description = "Bind values for :name placeholders: strings, integers, booleans or null. Pass decimals as strings.", type = "object" }
+profile = { description = "Which database connection to use: profile P reads with the channel's sql-read-P credential. Leave it out for the default connection, sql-read.", type = "string" }
+sql = { description = "One write statement.", type = "string" }

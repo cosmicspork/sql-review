@@ -192,6 +192,8 @@ hint = "write"
 consequential = true
 ```
 
+Each `[[tool]]` also declares the `description` and `input_schema` that `serve` lists (left out above), so the node offers the tools without starting sql-review and starts it on the first call. Nodes before Tracon 0.69 refuse those keys.
+
 ### Start
 
 The node runs `exec` with `--socket <path> --data <dir>` and an empty environment except `TRACON_PLUGIN_TOKEN`, `TRACON_NODE_KEY` (the node's ed25519 public key, lowercase hex) and `TRACON_CONTRACT=1`. `serve` refuses to start without all three. It keeps only the sha256 of the token, replaces a stale socket, makes the socket mode 0600, creates the data directory, and answers `initialize` at once: nothing connects to a database until a call.
