@@ -767,7 +767,31 @@ async fn an_alter_is_not_previewable_and_applies_once_approved() {
     let ctx = p.approved("write", &args, p.write_creds(), &Value::Null);
     let r = p.call_with("write", args, Some(ctx)).await;
     assert_eq!(rows(&r)["status"], "approved", "{r}");
+    // It says why nothing was checked: the statement's own reason.
+    let checked = rows(&r)["checked"].as_str().unwrap().to_string();
+    assert!(checked.starts_with("nothing: ALTER is DDL"), "{checked}");
     assert_eq!(columns(&p.db), 5);
+}
+
+/// A single-table UPDATE approved without a preview token (its preview ran
+/// over DB_PREVIEW_TIMEOUT or was refused, so its card bound none) still
+/// runs as approved, but its answer says it could have been checked and was
+/// not, rather than calling it not previewable (#1555 in tracon).
+#[tokio::test]
+async fn an_update_approved_without_a_token_says_it_went_unchecked() {
+    let mut p = Plugin::start().await;
+    let args = json!({"sql": "UPDATE apps SET score = NULL WHERE strm = 'x'"});
+    let ctx = p.approved("write", &args, p.write_creds(), &Value::Null);
+    let r = p.call_with("write", args, Some(ctx)).await;
+    let answer = rows(&r);
+    assert_eq!(answer["status"], "approved", "{r}");
+    let checked = answer["checked"].as_str().unwrap();
+    assert!(
+        checked.starts_with("nothing: approved without a preview token"),
+        "{checked}"
+    );
+    assert!(checked.contains("could have been previewed"), "{checked}");
+    assert!(checked.contains("DB_PREVIEW_TIMEOUT"), "{checked}");
 }
 
 #[tokio::test]
