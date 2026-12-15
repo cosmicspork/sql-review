@@ -306,6 +306,7 @@ impl Handler {
             Ok(s) => s,
             Err(e) => return tool_error(e),
         };
+        let unpreviewed = token.is_none() && matches!(shape, Shape::Rows { .. });
         let preview = match (token, &shape) {
             (Some(t), Shape::Rows { .. }) => Preview {
                 kind: change::PreviewKind::Rows,
@@ -322,11 +323,14 @@ impl Handler {
                     None,
                 ));
             }
-            (None, _) => Preview::not_previewable(
-                "approved without a preview token, so it runs as written and nothing checks \
-                 what it changes",
-            ),
+            (None, Shape::Rows { .. }) => Preview::not_previewable(UNPREVIEWED_ROWS),
+            (None, Shape::NotPreviewable(why)) => Preview::not_previewable(why.clone()),
         };
+        if unpreviewed {
+            // The statement could have been previewed and stale-checked, and
+            // was not: say so where the operator looks, not only in the answer.
+            eprintln!("sql-review: approved write ran without a preview token: {UNPREVIEWED_ROWS}");
+        }
         let mut p = Proposal::new(&cfg, statement, &params, preview);
         let applied = change::apply(&p, &cfg).await;
         p.outcome = Some(Outcome::of(&applied));
@@ -341,11 +345,7 @@ impl Handler {
                     "proposal_id": p.id,
                     "status": "approved",
                     "row_count": n,
-                    "checked": if p.preview.kind == change::PreviewKind::Rows {
-                        "the rows' count and hash matched the preview"
-                    } else {
-                        "nothing: not previewable"
-                    },
+                    "checked": checked(&p.preview),
                 })
                 .to_string(),
             )])),
@@ -414,6 +414,25 @@ impl Handler {
             .await
             .map_err(refused)?;
         Ok(preview_of(&p))
+    }
+}
+
+/// Why an approved single-table `UPDATE` or `DELETE` ran unchecked: the
+/// call carried no preview token. Its card had none to bind, because the
+/// preview read ran over `DB_PREVIEW_TIMEOUT` (the card said "not
+/// previewable" and why), the preview was refused, or the node sent none.
+pub const UNPREVIEWED_ROWS: &str = "approved without a preview token, though this single-table \
+    write could have been previewed: its card showed no rows to bind (the preview read ran over \
+    DB_PREVIEW_TIMEOUT, or was refused), so it ran as written and nothing checked what it changed";
+
+/// What an applied write's answer says was checked before it committed.
+fn checked(preview: &Preview) -> String {
+    match preview.kind {
+        change::PreviewKind::Rows => "the rows' count and hash matched the preview".into(),
+        change::PreviewKind::NotPreviewable => format!(
+            "nothing: {}",
+            preview.note.as_deref().unwrap_or("not previewable")
+        ),
     }
 }
 
