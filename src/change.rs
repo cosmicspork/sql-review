@@ -597,6 +597,20 @@ fn write_account(cfg: &Config) -> Result<crate::config::Account, String> {
     })
 }
 
+/// Why a single-table UPDATE or DELETE whose rows could not be read within
+/// `DB_PREVIEW_TIMEOUT` can't be approved, and what to do about it.
+pub fn timed_out(limit: std::time::Duration) -> String {
+    format!(
+        "Can't be approved: reading the rows its WHERE selects ran over DB_PREVIEW_TIMEOUT ({} s), \
+         so nothing could check them before it commits. Narrow the WHERE to an indexed column or \
+         a key list, or raise DB_PREVIEW_TIMEOUT on this profile (at most about {} s, since the \
+         node waits {} s for a preview).",
+        limit.as_secs_f64(),
+        crate::config::NODE_PREVIEW_WAIT_SECS - 1,
+        crate::config::NODE_PREVIEW_WAIT_SECS,
+    )
+}
+
 /// Propose a write without running it. For a single-table UPDATE or
 /// DELETE, read the rows its WHERE selects on `cfg`'s read-only account;
 /// anything else is the statement alone. The write account is not used.
@@ -619,11 +633,10 @@ pub async fn propose(cfg: &Config, sql: &str, params: &Params) -> Result<Proposa
                          nothing was proposed: {e}"
                     )
                 })? {
-                None => Preview::not_previewable(format!(
-                    "reading the rows it would change ran over its {} s limit \
-                     (DB_PREVIEW_TIMEOUT)",
-                    cfg.preview_timeout.as_secs_f64()
-                )),
+                // A single-table write whose rows can't be read in time is
+                // not proposed: nothing could check them before it commits,
+                // and an approval of it would only be refused (#1555).
+                None => return Err(timed_out(cfg.preview_timeout)),
                 Some(rows) => Preview {
                     kind: PreviewKind::Rows,
                     note: None,

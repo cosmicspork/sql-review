@@ -514,3 +514,28 @@ async fn review_asks_about_each_in_a_terminal() {
     let r = f.cli(&["review", "--list"]).await;
     assert!(r.stdout.starts_with(&a), "{}", r.stdout);
 }
+
+/// A single-table write whose rows can't be read within DB_PREVIEW_TIMEOUT
+/// is not proposed: the agent is told why and what to change (#1555 in
+/// tracon). A limit the node would never wait for is refused at load.
+#[tokio::test]
+async fn a_write_whose_rows_take_too_long_to_read_is_not_proposed() {
+    let mut f = Fixture::new();
+    f.set("DB_PREVIEW_TIMEOUT", "0.3");
+    let cfg = load_config(f.env_map(), f.cwd(), None, None, false, None).unwrap();
+    // A single-table UPDATE whose WHERE takes about 0.4 s a row to decide.
+    let slow = "UPDATE apps SET score = 1 \
+                WHERE length(replace(hex(zeroblob(50000000)), '0', 'ab')) < 0";
+    let refused = sql_review::change::propose(&cfg, slow, &Default::default())
+        .await
+        .unwrap_err();
+    assert!(refused.starts_with("Can't be approved"), "{refused}");
+    assert!(refused.contains("raise DB_PREVIEW_TIMEOUT"), "{refused}");
+    assert_eq!(common::count(&f.db), 3);
+
+    f.set("DB_PREVIEW_TIMEOUT", "15");
+    let err = load_config(f.env_map(), f.cwd(), None, None, false, None).unwrap_err();
+    assert!(err.to_string().contains("must be under 15 s"), "{err}");
+    f.set("DB_PREVIEW_TIMEOUT", "14");
+    assert!(load_config(f.env_map(), f.cwd(), None, None, false, None).is_ok());
+}
