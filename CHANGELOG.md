@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/cosmicspork/sql-review/compare/v0.6.0...v0.6.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **write:** say why an approved write went unchecked ([#23](https://github.com/cosmicspork/sql-review/issues/23)) ([5a0fb06](https://github.com/cosmicspork/sql-review/commit/5a0fb065185dd045e7239b76b484217635ee4f8b))
+
 ## [0.6.0](https://github.com/cosmicspork/sql-review/compare/v0.5.0...v0.6.0) (2026-12-04)
 
 
