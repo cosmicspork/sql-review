@@ -306,7 +306,6 @@ impl Handler {
             Ok(s) => s,
             Err(e) => return tool_error(e),
         };
-        let unpreviewed = token.is_none() && matches!(shape, Shape::Rows { .. });
         let preview = match (token, &shape) {
             (Some(t), Shape::Rows { .. }) => Preview {
                 kind: change::PreviewKind::Rows,
@@ -323,14 +322,15 @@ impl Handler {
                     None,
                 ));
             }
-            (None, Shape::Rows { .. }) => Preview::not_previewable(UNPREVIEWED_ROWS),
+            // Previewable, yet nothing bound its rows: refused, and nothing
+            // runs. This covers a node with `require_preview = false` and
+            // one that dropped the token (#1555).
+            (None, Shape::Rows { .. }) => {
+                eprintln!("sql-review: refused an approved write without a preview token");
+                return tool_error(UNPREVIEWED_ROWS.into());
+            }
             (None, Shape::NotPreviewable(why)) => Preview::not_previewable(why.clone()),
         };
-        if unpreviewed {
-            // The statement could have been previewed and stale-checked, and
-            // was not: say so where the operator looks, not only in the answer.
-            eprintln!("sql-review: approved write ran without a preview token: {UNPREVIEWED_ROWS}");
-        }
         let mut p = Proposal::new(&cfg, statement, &params, preview);
         let applied = change::apply(&p, &cfg).await;
         p.outcome = Some(Outcome::of(&applied));
@@ -417,13 +417,14 @@ impl Handler {
     }
 }
 
-/// Why an approved single-table `UPDATE` or `DELETE` ran unchecked: the
-/// call carried no preview token. Its card had none to bind, because the
-/// preview read ran over `DB_PREVIEW_TIMEOUT` (the card said "not
-/// previewable" and why), the preview was refused, or the node sent none.
-pub const UNPREVIEWED_ROWS: &str = "approved without a preview token, though this single-table \
-    write could have been previewed: its card showed no rows to bind (the preview read ran over \
-    DB_PREVIEW_TIMEOUT, or was refused), so it ran as written and nothing checked what it changed";
+/// Why an approved single-table `UPDATE` or `DELETE` is refused: the call
+/// carried no preview token, so nothing bound the rows it would change.
+/// Under the defaults a card can't be approved without one (a preview that
+/// times out is an error); this is a node with `require_preview = false`,
+/// or one that dropped the token.
+pub const UNPREVIEWED_ROWS: &str = "refused, and nothing ran: this single-table write arrived \
+    approved without a preview token, so nothing could check the rows it changes before it \
+    commits. Approve it from a card that showed its rows (the node's require_preview on)";
 
 /// What an applied write's answer says was checked before it committed.
 fn checked(preview: &Preview) -> String {
@@ -596,7 +597,9 @@ pub fn write_definitions(profiles: &[String]) -> Vec<Value> {
                         it: for a single-table UPDATE or DELETE the proposal shows the rows its \
                         WHERE selects now, read on the read-only account; anything else shows as \
                         the statement alone, not previewable. A person approves or rejects it with \
-                        `sql-review review`; wait for that with proposal_status.",
+                        `sql-review review`; wait for that with proposal_status. A single-table UPDATE or DELETE whose rows can't be read \
+                        within DB_PREVIEW_TIMEOUT is refused, not proposed: narrow its WHERE to an \
+                        indexed column or a key list.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -661,7 +664,9 @@ pub fn plugin_write_definition() -> Value {
                         single-table UPDATE or DELETE the card shows the rows its WHERE selects \
                         now, read on the read-only account, and the write is refused as stale if \
                         those rows change before it commits (call again for a fresh card). \
-                        Anything else shows as the statement alone, not previewable.",
+                        Anything else shows as the statement alone, not previewable. A single-table UPDATE or DELETE whose rows can't be read \
+                        within DB_PREVIEW_TIMEOUT is refused, not proposed: narrow its WHERE to an \
+                        indexed column or a key list.",
         "inputSchema": {
             "type": "object",
             "properties": {

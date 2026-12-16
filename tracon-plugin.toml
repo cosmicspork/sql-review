@@ -66,7 +66,7 @@ table = { description = "TABLE or OWNER.TABLE. A bare name searches every schema
 name = "write"
 hint = "write"
 consequential = true
-description = "Write to the database: one INSERT, UPDATE, DELETE, MERGE, DDL statement or procedure call. It runs only once the operator approves it on a card, on the write account, in one transaction. Nothing is run to preview it: for a single-table UPDATE or DELETE the card shows the rows its WHERE selects now, read on the read-only account, and the write is refused as stale if those rows change before it commits (call again for a fresh card). Anything else shows as the statement alone, not previewable."
+description = "Write to the database: one INSERT, UPDATE, DELETE, MERGE, DDL statement or procedure call. It runs only once the operator approves it on a card, on the write account, in one transaction. Nothing is run to preview it: for a single-table UPDATE or DELETE the card shows the rows its WHERE selects now, read on the read-only account, and the write is refused as stale if those rows change before it commits (call again for a fresh card). Anything else shows as the statement alone, not previewable. A single-table UPDATE or DELETE whose rows can't be read within DB_PREVIEW_TIMEOUT is refused, not proposed: narrow its WHERE to an indexed column or a key list."
 
 [tool.input_schema]
 type = "object"

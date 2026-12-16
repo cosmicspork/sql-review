@@ -23,7 +23,8 @@
 //! DB_TRUST_SERVER_CERTIFICATE  SQL Server: skip certificate checks (default: false)
 //! DB_WRITE_USER / DB_WRITE_PASSWORD  the write account, used only to
 //!                 apply a proposed write; never read under --read-only
-//! DB_PREVIEW_TIMEOUT  seconds reading a write's rows may take (default: 10)
+//! DB_PREVIEW_TIMEOUT  seconds reading a write's rows may take (default: 10,
+//!                 under 15, which is how long the node waits for a preview)
 //! ```
 
 use std::{
@@ -37,6 +38,11 @@ use crate::{backend::Kind, keyring::Keyring};
 pub const DEFAULT_FETCH_LIMIT: u64 = 1000;
 
 pub const DEFAULT_PREVIEW_TIMEOUT_SECS: u64 = 10;
+
+/// How long the node waits for a `tracon/preview` answer. A
+/// `DB_PREVIEW_TIMEOUT` this long or longer would never be reached: the
+/// node gives up first, so such a value is refused at load.
+pub const NODE_PREVIEW_WAIT_SECS: u64 = 15;
 
 /// The profile that means "the bare keys, no prefix".
 pub const DEFAULT_PROFILE: &str = "default";
@@ -80,8 +86,9 @@ pub struct Config {
     pub trust_server_certificate: bool,
     /// The write account. Always `None` under `--read-only`.
     pub write: Option<Account>,
-    /// How long reading the rows a write would change may take, on the
-    /// read-only account, before the proposal shows as not previewable.
+    /// How long reading the rows a single-table write would change may
+    /// take, on the read-only account. Past it the write is not proposed:
+    /// it can't be approved without its rows checked.
     pub preview_timeout: std::time::Duration,
     pub read_only: bool,
     pub env_path: Option<PathBuf>,
@@ -350,6 +357,16 @@ pub fn resolve(source: &dyn Source, how: Resolve<'_>) -> Result<Config, ConfigEr
                 ConfigError(format!(
                     "DB_PREVIEW_TIMEOUT must be a number of seconds above 0, got {raw:?}"
                 ))
+            })
+            .and_then(|s| {
+                if s >= NODE_PREVIEW_WAIT_SECS as f64 {
+                    Err(ConfigError(format!(
+                        "DB_PREVIEW_TIMEOUT must be under {NODE_PREVIEW_WAIT_SECS} s, got {raw:?}: \
+                         the node waits {NODE_PREVIEW_WAIT_SECS} s for a preview and gives up first"
+                    )))
+                } else {
+                    Ok(s)
+                }
             })?,
     };
     let preview_timeout = std::time::Duration::from_secs_f64(preview_timeout);

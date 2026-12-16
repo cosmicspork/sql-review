@@ -247,6 +247,12 @@ impl Plugin {
     }
 
     /// `tracon/preview` of `tool`, with a context signed for it.
+    /// The token a preview of `args` returns: what an approved card binds.
+    async fn token(&mut self, args: &Value, credentials: Value) -> Value {
+        let r = self.preview("write", args.clone(), credentials).await;
+        result(&r)["token"].clone()
+    }
+
     async fn preview(&mut self, tool: &str, args: Value, credentials: Value) -> Value {
         let ctx = self.context(tool, &args, credentials);
         self.preview_with(tool, args, Some(ctx)).await
@@ -404,7 +410,8 @@ async fn a_call_reads_with_the_binding_its_profile_names() {
 
     // An approved write with no profile applies on sql-write.
     let args = json!({"sql": "DELETE FROM apps WHERE app_id = 1", "profile": ""});
-    let ctx = p.approved("write", &args, p.write_creds(), &Value::Null);
+    let token = p.token(&args, p.write_creds()).await;
+    let ctx = p.approved("write", &args, p.write_creds(), &token);
     let r = p.call_with("write", args, Some(ctx)).await;
     assert_eq!(rows(&r)["row_count"], 1, "{r}");
     assert_eq!(common::count(&p.db), 2);
@@ -773,25 +780,25 @@ async fn an_alter_is_not_previewable_and_applies_once_approved() {
     assert_eq!(columns(&p.db), 5);
 }
 
-/// A single-table UPDATE approved without a preview token (its preview ran
-/// over DB_PREVIEW_TIMEOUT or was refused, so its card bound none) still
-/// runs as approved, but its answer says it could have been checked and was
-/// not, rather than calling it not previewable (#1555 in tracon).
+/// A single-table UPDATE approved without a preview token is refused and
+/// changes nothing: nothing bound the rows it would change (#1555 in tracon).
 #[tokio::test]
-async fn an_update_approved_without_a_token_says_it_went_unchecked() {
+async fn an_update_approved_without_a_token_is_refused_and_changes_nothing() {
     let mut p = Plugin::start().await;
-    let args = json!({"sql": "UPDATE apps SET score = NULL WHERE strm = 'x'"});
+    let before = std::fs::read(&p.db).unwrap();
+    let args = json!({"sql": "UPDATE apps SET score = NULL WHERE strm = '1261'"});
     let ctx = p.approved("write", &args, p.write_creds(), &Value::Null);
     let r = p.call_with("write", args, Some(ctx)).await;
-    let answer = rows(&r);
-    assert_eq!(answer["status"], "approved", "{r}");
-    let checked = answer["checked"].as_str().unwrap();
-    assert!(
-        checked.starts_with("nothing: approved without a preview token"),
-        "{checked}"
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("refused, and nothing ran"), "{text}");
+    assert!(text.contains("without a preview token"), "{text}");
+    assert!(!text.contains("or was refused"), "{text}");
+    assert_eq!(
+        std::fs::read(&p.db).unwrap(),
+        before,
+        "the table is unchanged"
     );
-    assert!(checked.contains("could have been previewed"), "{checked}");
-    assert!(checked.contains("DB_PREVIEW_TIMEOUT"), "{checked}");
 }
 
 #[tokio::test]
@@ -971,9 +978,29 @@ async fn an_approved_write_needs_the_write_account_for_the_same_database() {
     // A profile's write account is sql-write-<profile>.
     let qa = json!({"sql": "DELETE FROM apps WHERE app_id = 1", "profile": "qa"});
     let creds = json!({"sql-read-qa": p.read_cred(&p.qa), "sql-write-qa": {"DB_USER": "w"}});
-    let ctx = p.approved("write", &qa, creds, &Value::Null);
+    let token = p.token(&qa, creds.clone()).await;
+    let ctx = p.approved("write", &qa, creds, &token);
     let r = p.call_with("write", qa, Some(ctx)).await;
     assert_eq!(rows(&r)["row_count"], 1, "{r}");
     assert_eq!(common::count(&p.qa), 0);
     assert_eq!(common::count(&p.db), 3);
+}
+
+/// A previewable write whose rows can't be read in time is a preview error
+/// naming DB_PREVIEW_TIMEOUT and what to change, not `previewable: false`:
+/// the card can't offer an Allow sql-review would refuse (#1555 in tracon).
+#[tokio::test]
+async fn a_preview_that_runs_over_its_time_limit_is_an_error() {
+    let mut p = Plugin::start().await;
+    let mut read = p.read_cred(&p.db);
+    read["DB_PREVIEW_TIMEOUT"] = json!("0.3");
+    // A single-table UPDATE whose WHERE takes about 0.4 s a row to decide.
+    let args = json!({"sql": "UPDATE apps SET score = 1 \
+        WHERE length(replace(hex(zeroblob(50000000)), '0', 'ab')) < 0"});
+    let r = p.preview("write", args, json!({"sql-read": read})).await;
+    assert_eq!(r["error"]["code"], -32003, "{r}");
+    let why = refused(&r);
+    assert!(why.starts_with("Can't be approved"), "{why}");
+    assert!(why.contains("DB_PREVIEW_TIMEOUT (0.3 s)"), "{why}");
+    assert!(why.contains("Narrow the WHERE"), "{why}");
 }
