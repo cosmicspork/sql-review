@@ -30,9 +30,9 @@ futures-util = { version = "0.3", default-features = false }
 hex = "0.4"
 keyring-core = { version = "1.1", optional = true }
 oracledb = "=26.0.0-beta.6"
-rpassword = { version = "7.5", optional = true }
+rpassword = { version = "8.0", optional = true }
 rmcp = { version = "3.10", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -49,7 +49,7 @@ uuid = { version = "1", features = ["v7"] }
 # over zbus with Rust crypto, so the static musl build needs no libdbus or
 # OpenSSL.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"], optional = true }
+zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"], optional = true }
